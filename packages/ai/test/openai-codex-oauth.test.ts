@@ -1,9 +1,12 @@
+import { request } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	loginOpenAICodex,
 	loginOpenAICodexDeviceCode,
 	openaiCodexOAuthProvider,
 	refreshOpenAICodexToken,
 } from "../src/utils/oauth/openai-codex.ts";
+import type { OAuthCallbackPageOptions } from "../src/utils/oauth/types.ts";
 
 function jsonResponse(body: unknown, status: number = 200): Response {
 	return new Response(JSON.stringify(body), {
@@ -29,6 +32,27 @@ function createAccessToken(accountId: string): string {
 		}),
 	).toString("base64");
 	return `${header}.${payload}.signature`;
+}
+
+type CallbackResponse = {
+	statusCode: number | undefined;
+	body: string;
+};
+
+function readCallbackPage(url: string): Promise<CallbackResponse> {
+	return new Promise((resolve, reject) => {
+		const req = request(url, (res) => {
+			let body = "";
+			res.on("data", (chunk: string | Buffer) => {
+				body += chunk.toString();
+			});
+			res.on("end", () => {
+				resolve({ statusCode: res.statusCode, body });
+			});
+		});
+		req.on("error", reject);
+		req.end();
+	});
 }
 
 function deviceAuthPendingResponse(): Response {
@@ -235,6 +259,77 @@ describe("OpenAI Codex OAuth", () => {
 				expiresInSeconds: 900,
 			},
 		]);
+	});
+
+	it("uses an opt-in custom browser callback page renderer", async () => {
+		const accessToken = createAccessToken("account-browser");
+		const renderedPages: OAuthCallbackPageOptions[] = [];
+		let sendCallback: ((url: string) => void) | undefined;
+		const callbackResponsePromise = new Promise<CallbackResponse>((resolve, reject) => {
+			sendCallback = (url) => {
+				readCallbackPage(url).then(resolve, reject);
+			};
+		});
+
+		const fetchMock = vi.fn(async (input: unknown, init?: RequestInit): Promise<Response> => {
+			expect(getUrl(input)).toBe("https://auth.openai.com/oauth/token");
+			expect(init?.method).toBe("POST");
+			expect(init?.headers).toMatchObject({ "Content-Type": "application/x-www-form-urlencoded" });
+			const params = new URLSearchParams(String(init?.body));
+			expect(params.get("grant_type")).toBe("authorization_code");
+			expect(params.get("client_id")).toBe("app_EMoamEEZ73f0CkXaXp7hrann");
+			expect(params.get("code")).toBe("browser-code");
+			expect(params.get("redirect_uri")).toBe("http://localhost:1455/auth/callback");
+			return jsonResponse({
+				access_token: accessToken,
+				refresh_token: "refresh-token",
+				expires_in: 3600,
+			});
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		const credentialsPromise = loginOpenAICodex({
+			onAuth: (info) => {
+				const authUrl = new URL(info.url);
+				const state = authUrl.searchParams.get("state");
+				const redirectUri = authUrl.searchParams.get("redirect_uri");
+				if (!state || !redirectUri) {
+					throw new Error("Missing OAuth state or redirect_uri in auth URL");
+				}
+				const callbackUrl = new URL(redirectUri);
+				callbackUrl.hostname = "127.0.0.1";
+				callbackUrl.searchParams.set("code", "browser-code");
+				callbackUrl.searchParams.set("state", state);
+				sendCallback?.(callbackUrl.toString());
+			},
+			onPrompt: async () => {
+				throw new Error("Prompt should not be used");
+			},
+			renderCallbackPage: (options) => {
+				renderedPages.push(options);
+				return `<html><body><h1>${options.heading}</h1><p>${options.message}</p></body></html>`;
+			},
+		});
+
+		const [credentials, callbackResponse] = await Promise.all([credentialsPromise, callbackResponsePromise]);
+
+		expect(credentials).toMatchObject({
+			access: accessToken,
+			refresh: "refresh-token",
+			accountId: "account-browser",
+		});
+		expect(callbackResponse.statusCode).toBe(200);
+		expect(callbackResponse.body).toBe(
+			"<html><body><h1>Authentication successful</h1><p>OpenAI authentication completed. You can close this window.</p></body></html>",
+		);
+		expect(renderedPages).toEqual([
+			{
+				title: "Authentication successful",
+				heading: "Authentication successful",
+				message: "OpenAI authentication completed. You can close this window.",
+			},
+		]);
+		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 
 	it("cancels when OpenAI Codex login method selection is cancelled", async () => {

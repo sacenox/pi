@@ -31,6 +31,8 @@ export * from "./utils/event-stream.ts";
 export * from "./utils/json-parse.ts";
 export type {
 	OAuthAuthInfo,
+	OAuthCallbackPageOptions,
+	OAuthCallbackPageRenderer,
 	OAuthCredentials,
 	OAuthDeviceCodeInfo,
 	OAuthLoginCallbacks,

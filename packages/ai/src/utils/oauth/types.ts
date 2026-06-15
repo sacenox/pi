@@ -40,12 +40,22 @@ export type OAuthSelectPrompt = {
 	options: OAuthSelectOption[];
 };
 
+export interface OAuthCallbackPageOptions {
+	readonly title: string;
+	readonly heading: string;
+	readonly message: string;
+	readonly details?: string;
+}
+
+export type OAuthCallbackPageRenderer = (options: OAuthCallbackPageOptions) => string;
+
 export interface OAuthLoginCallbacks {
 	onAuth: (info: OAuthAuthInfo) => void;
 	onDeviceCode: (info: OAuthDeviceCodeInfo) => void;
 	onPrompt: (prompt: OAuthPrompt) => Promise<string>;
 	onProgress?: (message: string) => void;
 	onManualCodeInput?: () => Promise<string>;
+	renderCallbackPage?: OAuthCallbackPageRenderer;
 	/** Show an interactive selector and return the selected option id, or undefined on cancel. */
 	onSelect: (prompt: OAuthSelectPrompt) => Promise<string | undefined>;
 	signal?: AbortSignal;
